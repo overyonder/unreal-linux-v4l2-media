@@ -8,6 +8,7 @@
 #include "IMediaTracks.h"
 #include "IMediaView.h"
 #include "LinuxVideoCaptureMediaPrivate.h"
+#include "LinuxVideoCaptureTextureSample.h"
 
 class FMediaSamples;
 class IMediaEventSink;
@@ -83,6 +84,7 @@ private:
 	int32 ChooseDefaultVideoFormat() const;
 
 	IMediaEventSink& EventSink;
+	TMediaObjectPool<FLinuxVideoCaptureTextureSample> SamplePool;
 	TSharedPtr<FMediaSamples, ESPMode::ThreadSafe> Samples;
 	TArray<FLinuxVideoCaptureFormat> VideoFormats;
 	TArray<FMappedVideoCaptureBuffer> MappedBuffers;

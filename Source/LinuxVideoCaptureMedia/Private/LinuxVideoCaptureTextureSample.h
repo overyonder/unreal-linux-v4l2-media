@@ -2,11 +2,12 @@
 
 #include "CoreMinimal.h"
 #include "IMediaTextureSample.h"
+#include "MediaObjectPool.h"
 
-class FLinuxVideoCaptureTextureSample final : public IMediaTextureSample
+class FLinuxVideoCaptureTextureSample final : public IMediaTextureSample, public IMediaPoolable
 {
 public:
-	FLinuxVideoCaptureTextureSample(
+	void Initialize(
 		const void* SourceBuffer,
 		uint32 SourceBufferSize,
 		FIntPoint InDimensions,

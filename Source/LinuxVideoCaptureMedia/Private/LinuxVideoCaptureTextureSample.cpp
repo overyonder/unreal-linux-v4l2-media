@@ -1,18 +1,18 @@
 #include "LinuxVideoCaptureTextureSample.h"
 
-FLinuxVideoCaptureTextureSample::FLinuxVideoCaptureTextureSample(
+void FLinuxVideoCaptureTextureSample::Initialize(
 	const void* SourceBuffer,
 	uint32 SourceBufferSize,
 	FIntPoint InDimensions,
 	uint32 InStride,
 	FTimespan InTime,
 	FTimespan InDuration)
-	: Dimensions(InDimensions)
-	, Stride(InStride)
-	, Time(InTime)
-	, Duration(InDuration)
 {
-	Buffer.SetNumUninitialized(SourceBufferSize);
+	Dimensions = InDimensions;
+	Stride = InStride;
+	Time = InTime;
+	Duration = InDuration;
+	Buffer.SetNumUninitialized(SourceBufferSize, EAllowShrinking::No);
 	FMemory::Memcpy(Buffer.GetData(), SourceBuffer, SourceBufferSize);
 }
 

@@ -4,7 +4,6 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/RunnableThread.h"
 #include "IMediaEventSink.h"
-#include "LinuxVideoCaptureTextureSample.h"
 #include "MediaSamples.h"
 #include "Misc/ScopeExit.h"
 
@@ -741,13 +740,15 @@ uint32 FLinuxVideoCaptureMediaPlayer::Run()
 			{
 				const FTimespan SampleTime = CaptureTimelineOffset +
 					FTimespan::FromSeconds(FPlatformTime::Seconds() - CaptureStartTime);
-				Samples->AddVideo(MakeShared<FLinuxVideoCaptureTextureSample, ESPMode::ThreadSafe>(
+				const TSharedRef<FLinuxVideoCaptureTextureSample, ESPMode::ThreadSafe> Sample = SamplePool.AcquireShared();
+				Sample->Initialize(
 					MappedBuffers[CapturedBuffer.index].Address,
 					CapturedBufferSize,
 					CaptureDimensions,
 					CaptureStride,
 					SampleTime,
-					FrameDuration));
+					FrameDuration);
+				Samples->AddVideo(Sample);
 				CurrentTimeTicks = SampleTime.GetTicks();
 				++CapturedFrameCount;
 			}
