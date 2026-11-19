@@ -281,6 +281,13 @@ FString FLinuxVideoCaptureMediaPlayer::GetInfo() const
 	return FString::Printf(TEXT("V4L2 capture device: %s (%s)"), *DeviceName, *DevicePath);
 }
 
+bool FLinuxVideoCaptureMediaPlayer::GetPlayerFeatureFlag(EFeatureFlag Flag) const
+{
+	return Flag == EFeatureFlag::AlwaysPullNewestVideoFrame ||
+		Flag == EFeatureFlag::UsePlaybackTimingV2 ||
+		IMediaPlayer::GetPlayerFeatureFlag(Flag);
+}
+
 FGuid FLinuxVideoCaptureMediaPlayer::GetPlayerPluginGUID() const
 {
 	return FGuid(0x5d83f018, 0x9b3f47ab, 0xb4be7ea7, 0xcd727c81);

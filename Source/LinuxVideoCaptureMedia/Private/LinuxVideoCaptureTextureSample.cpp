@@ -55,7 +55,8 @@ FRHITexture* FLinuxVideoCaptureTextureSample::GetTexture() const
 
 FMediaTimeStamp FLinuxVideoCaptureTextureSample::GetTime() const
 {
-	return FMediaTimeStamp(Time);
+	// Each open has one monotonic timeline, even across capture format changes.
+	return FMediaTimeStamp(Time, 0, 0);
 }
 
 bool FLinuxVideoCaptureTextureSample::IsCacheable() const
