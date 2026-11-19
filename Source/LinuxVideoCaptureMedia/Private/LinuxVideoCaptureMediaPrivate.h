@@ -1,6 +1,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "IMediaTracks.h"
+
+#include <linux/videodev2.h>
 
 DECLARE_LOG_CATEGORY_EXTERN(LogLinuxVideoCaptureMedia, Log, All);
 
@@ -8,16 +11,15 @@ inline constexpr TCHAR LinuxVideoCaptureMediaUriScheme[] = TEXT("v4l2");
 
 struct FLinuxVideoCaptureFormat
 {
-	FIntPoint Dimensions              = FIntPoint::ZeroValue;
-	uint32    FrameRateNumerator      = 0;
-	uint32    FrameRateDenominator    = 1;
-	uint32    PixelFormat             = 0;
+	FMediaVideoTrackFormat TrackFormat;
+	uint32 PixelFormat = 0;
+	v4l2_fract FrameInterval = {};
 
-	float GetFramesPerSecond() const
+	void SetFrameInterval(v4l2_fract Interval)
 	{
-		return FrameRateDenominator == 0
-			? 0.0f
-			: static_cast<float>(FrameRateNumerator) / static_cast<float>(FrameRateDenominator);
+		FrameInterval = Interval;
+		TrackFormat.FrameRate = static_cast<float>(Interval.denominator) / static_cast<float>(Interval.numerator);
+		TrackFormat.FrameRates = TRange<float>(TrackFormat.FrameRate);
 	}
 };
 

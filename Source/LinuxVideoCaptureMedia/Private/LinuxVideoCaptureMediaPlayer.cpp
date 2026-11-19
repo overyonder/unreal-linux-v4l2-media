@@ -9,7 +9,6 @@
 
 #include <cerrno>
 #include <fcntl.h>
-#include <linux/videodev2.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -59,34 +58,31 @@ namespace
 
 	void AddUniqueLinuxVideoCaptureFormat(
 		TArray<FLinuxVideoCaptureFormat>& Formats,
-		uint32 Width,
-		uint32 Height,
-		uint32 FrameRateNumerator,
-		uint32 FrameRateDenominator,
+		FIntPoint Dimensions,
+		v4l2_fract Interval,
 		uint32 PixelFormat)
 	{
-		if (Width == 0 || Height == 0 || FrameRateNumerator == 0 || FrameRateDenominator == 0)
+		if (Dimensions.X == 0 || Dimensions.Y == 0 || Interval.numerator == 0 || Interval.denominator == 0)
 		{
 			return;
 		}
 
 		const bool AlreadyPresent = Formats.ContainsByPredicate(
-			[Width, Height, FrameRateNumerator, FrameRateDenominator, PixelFormat](const FLinuxVideoCaptureFormat& Existing)
+			[Dimensions, Interval, PixelFormat](const FLinuxVideoCaptureFormat& Existing)
 			{
-				return Existing.Dimensions.X == static_cast<int32>(Width) &&
-					Existing.Dimensions.Y == static_cast<int32>(Height) &&
-					Existing.FrameRateNumerator == FrameRateNumerator &&
-					Existing.FrameRateDenominator == FrameRateDenominator &&
+				return Existing.TrackFormat.Dim == Dimensions &&
+					Existing.FrameInterval.numerator == Interval.numerator &&
+					Existing.FrameInterval.denominator == Interval.denominator &&
 					Existing.PixelFormat == PixelFormat;
 			});
 
 		if (!AlreadyPresent)
 		{
 			FLinuxVideoCaptureFormat& Format = Formats.Emplace_GetRef();
-			Format.Dimensions           = FIntPoint(static_cast<int32>(Width), static_cast<int32>(Height));
-			Format.FrameRateNumerator   = FrameRateNumerator;
-			Format.FrameRateDenominator = FrameRateDenominator;
-			Format.PixelFormat          = PixelFormat;
+			Format.TrackFormat.Dim = Dimensions;
+			Format.TrackFormat.TypeName = TEXT("YUY2");
+			Format.PixelFormat = PixelFormat;
+			Format.SetFrameInterval(Interval);
 		}
 	}
 
@@ -101,6 +97,7 @@ namespace
 		FrameInterval.pixel_format = PixelFormat;
 		FrameInterval.width        = Width;
 		FrameInterval.height       = Height;
+		const FIntPoint Dimensions(static_cast<int32>(Width), static_cast<int32>(Height));
 
 		for (FrameInterval.index = 0;
 			RetryVideoCaptureIoctl(DeviceFileDescriptor, VIDIOC_ENUM_FRAMEINTERVALS, &FrameInterval) == 0;
@@ -110,27 +107,20 @@ namespace
 			{
 				AddUniqueLinuxVideoCaptureFormat(
 					OutFormats,
-					Width,
-					Height,
-					FrameInterval.discrete.denominator,
-					FrameInterval.discrete.numerator,
+					Dimensions,
+					FrameInterval.discrete,
 					PixelFormat);
 			}
 			else if (FrameInterval.type == V4L2_FRMIVAL_TYPE_CONTINUOUS ||
 				FrameInterval.type == V4L2_FRMIVAL_TYPE_STEPWISE)
 			{
-				const uint32 FrameRateNumerator = FrameInterval.stepwise.min.numerator == 0
-					? 30u
-					: FrameInterval.stepwise.min.denominator;
-				const uint32 FrameRateDenominator = FrameInterval.stepwise.min.numerator == 0
-					? 1u
-					: FrameInterval.stepwise.min.numerator;
+				const v4l2_fract Interval = FrameInterval.stepwise.min.numerator == 0
+					? v4l2_fract{1, 30}
+					: FrameInterval.stepwise.min;
 				AddUniqueLinuxVideoCaptureFormat(
 					OutFormats,
-					Width,
-					Height,
-					FrameRateNumerator,
-					FrameRateDenominator,
+					Dimensions,
+					Interval,
 					PixelFormat);
 				break;
 			}
@@ -223,10 +213,10 @@ bool EnumerateLinuxVideoCaptureFormats(
 
 	OutFormats.Sort([](const FLinuxVideoCaptureFormat& Left, const FLinuxVideoCaptureFormat& Right)
 	{
-		const int64 LeftPixels  = static_cast<int64>(Left.Dimensions.X) * Left.Dimensions.Y;
-		const int64 RightPixels = static_cast<int64>(Right.Dimensions.X) * Right.Dimensions.Y;
+		const int64 LeftPixels  = static_cast<int64>(Left.TrackFormat.Dim.X) * Left.TrackFormat.Dim.Y;
+		const int64 RightPixels = static_cast<int64>(Right.TrackFormat.Dim.X) * Right.TrackFormat.Dim.Y;
 		return LeftPixels == RightPixels
-			? Left.GetFramesPerSecond() > Right.GetFramesPerSecond()
+			? Left.TrackFormat.FrameRate > Right.TrackFormat.FrameRate
 			: LeftPixels < RightPixels;
 	});
 
@@ -256,10 +246,7 @@ void FLinuxVideoCaptureMediaPlayer::Close()
 	DeviceName.Reset();
 	CurrentTimeTicks = 0;
 	CaptureFailurePending = false;
-	ActiveDimensions = FIntPoint::ZeroValue;
 	ActiveStride = 0;
-	ActiveFrameRateNumerator = 0;
-	ActiveFrameRateDenominator = 1;
 	CurrentState = EMediaState::Closed;
 
 	if (WasOpen)
@@ -453,11 +440,7 @@ bool FLinuxVideoCaptureMediaPlayer::GetVideoTrackFormat(
 		return false;
 	}
 
-	const FLinuxVideoCaptureFormat& Format = VideoFormats[FormatIndex];
-	OutFormat.Dim       = Format.Dimensions;
-	OutFormat.FrameRate = Format.GetFramesPerSecond();
-	OutFormat.FrameRates = TRange<float>(OutFormat.FrameRate);
-	OutFormat.TypeName  = TEXT("YUY2");
+	OutFormat = VideoFormats[FormatIndex].TrackFormat;
 	return true;
 }
 
@@ -501,14 +484,14 @@ bool FLinuxVideoCaptureMediaPlayer::SetTrackFormat(
 bool FLinuxVideoCaptureMediaPlayer::SetVideoTrackFrameRate(int32 TrackIndex, int32 FormatIndex, float FrameRate)
 {
 	return TrackIndex == 0 && VideoFormats.IsValidIndex(FormatIndex) &&
-		FMath::IsNearlyEqual(VideoFormats[FormatIndex].GetFramesPerSecond(), FrameRate);
+		FMath::IsNearlyEqual(VideoFormats[FormatIndex].TrackFormat.FrameRate, FrameRate);
 }
 
 int32 FLinuxVideoCaptureMediaPlayer::ChooseDefaultVideoFormat() const
 {
 	const int32 Preferred = VideoFormats.IndexOfByPredicate([](const FLinuxVideoCaptureFormat& Format)
 	{
-		return Format.Dimensions == FIntPoint(640, 480) && FMath::IsNearlyEqual(Format.GetFramesPerSecond(), 30.0f);
+		return Format.TrackFormat.Dim == FIntPoint(640, 480) && FMath::IsNearlyEqual(Format.TrackFormat.FrameRate, 30.0f);
 	});
 	return Preferred != INDEX_NONE ? Preferred : 0;
 }
@@ -530,8 +513,8 @@ bool FLinuxVideoCaptureMediaPlayer::StartCapturingSelectedVideoFormat()
 
 	v4l2_format DeviceFormat = {};
 	DeviceFormat.type                = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-	DeviceFormat.fmt.pix.width       = static_cast<uint32>(Format.Dimensions.X);
-	DeviceFormat.fmt.pix.height      = static_cast<uint32>(Format.Dimensions.Y);
+	DeviceFormat.fmt.pix.width       = static_cast<uint32>(Format.TrackFormat.Dim.X);
+	DeviceFormat.fmt.pix.height      = static_cast<uint32>(Format.TrackFormat.Dim.Y);
 	DeviceFormat.fmt.pix.pixelformat = Format.PixelFormat;
 	DeviceFormat.fmt.pix.field       = V4L2_FIELD_ANY;
 	if (RetryVideoCaptureIoctl(DeviceFileDescriptor, VIDIOC_S_FMT, &DeviceFormat) == -1 ||
@@ -543,7 +526,7 @@ bool FLinuxVideoCaptureMediaPlayer::StartCapturingSelectedVideoFormat()
 		StopCapturingSelectedVideoFormat();
 		return false;
 	}
-	ActiveDimensions = FIntPoint(
+	const FIntPoint ActiveDimensions(
 		static_cast<int32>(DeviceFormat.fmt.pix.width),
 		static_cast<int32>(DeviceFormat.fmt.pix.height));
 	ActiveStride = DeviceFormat.fmt.pix.bytesperline != 0
@@ -556,7 +539,7 @@ bool FLinuxVideoCaptureMediaPlayer::StartCapturingSelectedVideoFormat()
 		StopCapturingSelectedVideoFormat();
 		return false;
 	}
-	Format.Dimensions = ActiveDimensions;
+	Format.TrackFormat.Dim = ActiveDimensions;
 
 	v4l2_streamparm StreamParameters = {};
 	StreamParameters.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -566,8 +549,7 @@ bool FLinuxVideoCaptureMediaPlayer::StartCapturingSelectedVideoFormat()
 		(StreamParameters.parm.capture.capability & V4L2_CAP_TIMEPERFRAME) != 0)
 	{
 		const v4l2_fract PreviousTimePerFrame = StreamParameters.parm.capture.timeperframe;
-		StreamParameters.parm.capture.timeperframe.numerator   = Format.FrameRateDenominator;
-		StreamParameters.parm.capture.timeperframe.denominator = Format.FrameRateNumerator;
+		StreamParameters.parm.capture.timeperframe = Format.FrameInterval;
 		if (RetryVideoCaptureIoctl(DeviceFileDescriptor, VIDIOC_S_PARM, &StreamParameters) == -1)
 		{
 			StreamParameters.parm.capture.timeperframe = PreviousTimePerFrame;
@@ -576,16 +558,8 @@ bool FLinuxVideoCaptureMediaPlayer::StartCapturingSelectedVideoFormat()
 	if (StreamParameters.parm.capture.timeperframe.numerator != 0 &&
 		StreamParameters.parm.capture.timeperframe.denominator != 0)
 	{
-		ActiveFrameRateNumerator = StreamParameters.parm.capture.timeperframe.denominator;
-		ActiveFrameRateDenominator = StreamParameters.parm.capture.timeperframe.numerator;
+		Format.SetFrameInterval(StreamParameters.parm.capture.timeperframe);
 	}
-	else
-	{
-		ActiveFrameRateNumerator = Format.FrameRateNumerator;
-		ActiveFrameRateDenominator = Format.FrameRateDenominator;
-	}
-	Format.FrameRateNumerator = ActiveFrameRateNumerator;
-	Format.FrameRateDenominator = ActiveFrameRateDenominator;
 
 	v4l2_requestbuffers RequestedBuffers = {};
 	RequestedBuffers.count  = LinuxVideoCaptureRequestedBufferCount;
@@ -690,10 +664,11 @@ uint32 FLinuxVideoCaptureMediaPlayer::Run()
 {
 	const double CaptureStartTime = FPlatformTime::Seconds();
 	const FTimespan CaptureTimelineOffset(CurrentTimeTicks.Load());
-	const FIntPoint CaptureDimensions = ActiveDimensions;
+	const FLinuxVideoCaptureFormat& Format = VideoFormats[SelectedVideoFormat];
+	const FIntPoint CaptureDimensions = Format.TrackFormat.Dim;
 	const uint32 CaptureStride = ActiveStride;
 	const FTimespan FrameDuration = FTimespan::FromSeconds(
-		static_cast<double>(ActiveFrameRateDenominator) / ActiveFrameRateNumerator);
+		static_cast<double>(Format.FrameInterval.numerator) / Format.FrameInterval.denominator);
 
 	while (!StopCaptureThread.Load())
 	{
